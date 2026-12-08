@@ -1,0 +1,164 @@
+(function() {
+    'use strict';
+
+    // --- CONFIGURAÇÕES DE INJEÇÃO ---
+    let state = {
+        imageElement: null,
+        canvas: null,
+        ctx: null,
+        stream: null,
+        zoom: 1,
+        offsetX: 0,
+        offsetY: 0,
+        isActive: false
+    };
+
+    // 1. INTERCEPTAÇÃO DE MÍDIA (O CORAÇÃO DO BYPASS)
+    // Em vez de bloquear o SDK, nós substituímos a função de captura de câmera
+    const originalGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+
+    navigator.mediaDevices.getUserMedia = async function(constraints) {
+        if (!state.isActive || !state.imageElement) {
+            return originalGetUserMedia(constraints);
+        }
+
+        console.log('Injetando stream de imagem no getUserMedia...');
+
+        // Criamos um canvas oculto para renderizar a foto como se fosse vídeo
+        state.canvas = document.createElement('canvas');
+        state.canvas.width = 1280;
+        state.canvas.height = 720;
+        state.ctx = state.canvas.getContext('2d');
+
+        // Loop de renderização para simular frames de vídeo (30fps)
+        function renderFrame() {
+            if (!state.isActive) return;
+
+            state.ctx.clearRect(0, 0, state.canvas.width, state.canvas.height);
+            
+            // Aplica zoom e deslocamento (Joystick)
+            const w = state.imageElement.naturalWidth * state.zoom;
+            const h = state.imageElement.naturalHeight * state.zoom;
+            
+            state.ctx.drawImage(
+                state.imageElement, 
+                -state.offsetX, -state.offsetY, 
+                w, h
+            );
+
+            requestAnimationFrame(renderFrame);
+        }
+        renderFrame();
+
+        // Captura o stream do canvas e entrega ao Veriff como se fosse a webcam
+        const stream = state.canvas.captureStream(30);
+        
+        // Adiciona trilha de áudio falsa para evitar erro de "sem microfone"
+        const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        const oscillator = audioCtx.createOscillator();
+        const destination = audioCtx.createMediaStreamDestination();
+        oscillator.connect(destination);
+        oscillator.start();
+        
+        const audioTrack = destination.stream.getAudioTracks()[0];
+        stream.addTrack(audioTrack);
+
+        return stream;
+    };
+
+    // 2. REMOÇÃO DE BLOQUEIOS (PARA NÃO SER DETECTADO)
+    // Removidos todos os 'blockedScripts' e 'blockedEndpoints' do script anterior.
+    // O Veriff PRECISA enviar a telemetria para acreditar que a sessão é real.
+
+    // 3. INTERFACE DE CONTROLE (UI)
+    const ui = document.createElement('div');
+    ui.style.cssText = 'position:fixed;top:10px;right:10px;width:180px;background:rgba(17,24,32,0.95);border:1px solid #00e5ff;border-radius:12px;color:#fff;z-index:99999;padding:12px;font-family:sans-serif;box-shadow:0 8px 24px rgba(0,0,0,0.5);backdrop-filter:blur(10px);';
+    ui.innerHTML = `
+        <div style="color:#00e5ff;font-weight:bold;text-align:center;margin-bottom:10px;font-size:13px;">SABIO X7 PRO</div>
+        <button id="btn-upload" style="width:100%;padding:8px;background:#00ff88;border:none;border-radius:6px;cursor:pointer;font-weight:bold;margin-bottom:10px;">⊕ Carregar Foto</button>
+        <button id="btn-toggle" style="width:100%;padding:8px;background:#0099cc;border:none;border-radius:6px;cursor:pointer;font-weight:bold;margin-bottom:10px;">OFF - Ativar Injeção</button>
+        <div style="font-size:11px;color:#aaa;margin-bottom:5px;text-align:center;">Joystick de Movimento</div>
+        <div id="joy-area" style="width:120px;height:120px;background:#111;border:1px solid #333;border-radius:50%;margin:0 auto;position:relative;touch-action:none;cursor:grab;">
+            <div id="joy-knob" style="width:30px;height:30px;background:linear-gradient(135deg,#00e5ff,#0099cc);border-radius:50%;position:absolute;left:45px;top:45px;pointer-events:none;box-shadow:0 0 10px #00e5ff;"></div>
+        </div>
+    `;
+    document.body.appendChild(ui);
+
+    // Lógica de Upload
+    document.getElementById('btn-upload').onclick = () => {
+        const input = document.createElement('input');
+        input.type = 'file';
+        input.accept = 'image/*';
+        input.onchange = e => {
+            const file = e.target.files[0];
+            const reader = new FileReader();
+            reader.onload = event => {
+                state.imageElement = new Image();
+                state.imageElement.src = event.target.result;
+                state.imageElement.onload = () => {
+                    alert('Foto carregada com sucesso!');
+                };
+            };
+            reader.readAsDataURL(file);
+        };
+        input.click();
+    };
+
+    // Lógica de Ativação
+    const btnToggle = document.getElementById('btn-toggle');
+    btnToggle.onclick = () => {
+        state.isActive = !state.isActive;
+        btnToggle.innerText = state.isActive ? 'ON - Desativar' : 'OFF - Ativar Injeção';
+        btnToggle.style.background = state.isActive ? '#ff4466' : '#0099cc';
+        if(state.isActive) {
+            console.log('Injeção Ativada. Reinicie a câmera no Veriff.');
+        }
+    };
+
+    // Lógica do Joystick (Movimentação Real nos Pixels)
+    const joyArea = document.getElementById('joy-area');
+    const joyKnob = document.getElementById('joy-knob');
+    let isDragging = false;
+
+    const handleMove = (e) => {
+        if (!isDragging) return;
+        const rect = joyArea.getBoundingClientRect();
+        const touch = e.touches ? e.touches[0] : e;
+        let x = touch.clientX - rect.left - rect.width/2;
+        let y = touch.clientY - rect.top - rect.height/2;
+
+        const dist = Math.sqrt(x*x + y*y);
+        const max = 50;
+        if (dist > max) {
+            x *= max / dist;
+            y *= max / dist;
+        }
+
+        joyKnob.style.left = (45 + x) + 'px';
+        joyKnob.style.top = (45 + y) + 'px';
+
+        // Mapeia o movimento do joystick para o deslocamento da imagem no canvas
+        state.offsetX = x * 2; 
+        state.offsetY = y * 2;
+    };
+
+    joyArea.onmousedown = () => isDragging = true;
+    window.onmouseup = () => {
+        isDragging = false;
+        joyKnob.style.left = '45px';
+        joyKnob.style.top = '45px';
+        state.offsetX = 0;
+        state.offsetY = 0;
+    };
+    window.onmousemove = handleMove;
+    joyArea.ontouchstart = () => isDragging = true;
+    window.ontouchend = () => {
+        isDragging = false;
+        joyKnob.style.left = '45px';
+        joyKnob.style.top = '45px';
+        state.offsetX = 0;
+        state.offsetY = 0;
+    };
+    window.ontouchmove = handleMove;
+
+})();
