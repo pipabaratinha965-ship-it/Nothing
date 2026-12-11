@@ -196,4 +196,4 @@
     joyWrap.appendChild(joyContainer);
     content.appendChild(joyWrap);
 
-})();'}
+})();
